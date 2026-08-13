@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 
 class Status(str, enum.Enum):
+    FOUND = "found"                # lookup: a user row matched this phone number
     UNFROZEN = "unfrozen"          # /unfreeze: something was actually changed
     ALREADY_CLEAR = "already_clear"  # nothing to do; account was not frozen
     FROZEN = "frozen"              # /check: account is currently frozen
@@ -54,7 +55,13 @@ class PhoneResult:
 
     @property
     def ok(self) -> bool:
-        return self.status in (Status.UNFROZEN, Status.ALREADY_CLEAR, Status.FROZEN)
+        return self.status in (
+            Status.FOUND, Status.UNFROZEN, Status.ALREADY_CLEAR, Status.FROZEN
+        )
+
+    @property
+    def found(self) -> bool:
+        return self.user is not None
 
 
 @dataclass

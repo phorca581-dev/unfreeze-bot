@@ -16,7 +16,7 @@ def test_reply_lists_every_parsed_id():
     for expected in ("727669645", "716801764", "704952728", "798866436", "748068283"):
         assert expected in reply
     assert "他此前无限期关闭了账户" not in reply
-    assert "未執行任何資料庫操作" in reply
+    assert "唯讀查詢，未修改任何資料" in reply
 
 
 def test_empty_result_explains_the_format():

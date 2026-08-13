@@ -49,6 +49,77 @@ def _resolve(conn, cfg: Config, raw: str) -> PhoneResult:
     return PhoneResult(raw=raw, normalized=nsn, status=Status.FROZEN, user=users[0])
 
 
+def lookup(engine: Engine, cfg: Config, phones: Sequence[str], actor: str) -> BatchResult:
+    """Read-only: does a user row exist for each phone number?
+
+    One SELECT for the whole batch, no writes, no follow-up queries. Each
+    phone number comes back as FOUND (with the user row), NOT_FOUND, INVALID
+    (never reached the database) or AMBIGUOUS (matched more than one row).
+    """
+    started = time.monotonic()
+    results: List[PhoneResult] = []
+    pending: List[PhoneResult] = []
+    variants_of: List[List[str]] = []
+
+    for raw in phones:
+        nsn = normalize(raw, cfg.country_code, cfg.nsn_length, cfg.nsn_prefixes)
+        if nsn is None:
+            results.append(
+                PhoneResult(raw=raw, status=Status.INVALID, detail="not a valid phone number")
+            )
+            continue
+        res = PhoneResult(raw=raw, normalized=nsn, status=Status.NOT_FOUND)
+        results.append(res)
+        pending.append(res)
+        variants_of.append(lookup_variants(nsn, cfg.country_code, cfg.db_format))
+
+    if pending:
+        try:
+            with engine.connect() as conn:
+                all_variants = sorted({v for variants in variants_of for v in variants})
+                users = queries.find_users_by_phone(conn, cfg, all_variants)
+
+                by_phone = {}
+                for user in users:
+                    by_phone.setdefault(user.phone_number, []).append(user)
+
+                for res, variants in zip(pending, variants_of):
+                    matches = [
+                        user for variant in variants for user in by_phone.get(variant, [])
+                    ]
+                    if not matches:
+                        res.status = Status.NOT_FOUND
+                    elif len(matches) > 1:
+                        res.status = Status.AMBIGUOUS
+                        res.detail = "matched {} user rows: {}".format(
+                            len(matches), ", ".join(str(u.id) for u in matches)
+                        )
+                    else:
+                        res.user = matches[0]
+                        res.unfreeze_at_before = matches[0].unfreeze_at
+                        res.status = Status.FOUND
+
+                log.info(
+                    "lookup actor=%s requested=%d found=%d variants_queried=%d",
+                    actor, len(phones),
+                    sum(1 for r in pending if r.status is Status.FOUND),
+                    len(all_variants),
+                )
+        except SQLAlchemyError as exc:
+            log.exception("lookup failed")
+            detail = _db_error(exc)
+            for res in pending:
+                res.status = Status.ERROR
+                res.detail = detail
+
+    return BatchResult(
+        action="lookup",
+        actor=actor,
+        results=results,
+        duration_ms=int((time.monotonic() - started) * 1000),
+    )
+
+
 def check(engine: Engine, cfg: Config, phones: Sequence[str], actor: str) -> BatchResult:
     started = time.monotonic()
     results: List[PhoneResult] = []
