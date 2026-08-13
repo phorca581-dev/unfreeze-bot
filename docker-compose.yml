@@ -4,6 +4,14 @@ services:
     image: unfreeze-bot:latest
     container_name: unfreeze-bot
     restart: unless-stopped
+    # Current interface: parse-only, no commands, no database access — it
+    # needs BOT_TOKEN and nothing else. Switch to the full bot by removing
+    # this line (the image's CMD is `python -m app`), which additionally
+    # requires ALLOWED_USER_IDS and DATABASE_URL.
+    command: ["python", "-m", "app.parse_only"]
+    # Read from the host, at this directory. The file is never baked into the
+    # image — .dockerignore excludes it — so the values are injected at run
+    # time and can be rotated without a rebuild.
     env_file: .env
     # ⚠️ Exactly one instance. Two processes polling the same bot token get
     # 409 Conflict from Telegram and updates are split randomly between them.

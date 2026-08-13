@@ -9,10 +9,12 @@ Needs BOT_TOKEN and nothing else.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import sys
 from html import escape
+from typing import Optional
 
 from telegram import Update
 from telegram.constants import ParseMode
@@ -20,6 +22,7 @@ from telegram.error import NetworkError
 from telegram.ext import Application, ApplicationBuilder, ContextTypes, MessageHandler, filters
 
 from app.dotenv import load_dotenv
+from app.healthcheck import touch_heartbeat
 from app.logging_setup import setup_logging
 from app.parser import extract_ids
 
@@ -72,12 +75,35 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     log.exception("unexpected error", exc_info=err)
 
 
+async def _heartbeat_loop() -> None:
+    """Refresh the file the container HEALTHCHECK stats. There is no port to
+    probe, so the age of this file is what liveness means."""
+    path = os.environ.get("HEARTBEAT_PATH", "/tmp/unfreeze-bot.heartbeat")
+    try:
+        interval = int(os.environ.get("HEARTBEAT_INTERVAL", "15"))
+    except ValueError:
+        interval = 15
+    while True:
+        try:
+            touch_heartbeat(path)
+        except Exception:
+            log.exception("failed to write heartbeat to %s", path)
+        await asyncio.sleep(interval)
+
+
 async def _post_init(app: Application) -> None:
+    app.bot_data["heartbeat_task"] = asyncio.create_task(_heartbeat_loop())
     # Drop any command menu previously registered by the command-based bot, so
     # typing "/" in the client no longer suggests anything.
     await app.bot.set_my_commands([])
     me = await app.bot.get_me()
     log.info("connected: @%s (id=%s) — commands cleared, parse-only mode", me.username, me.id)
+
+
+async def _post_shutdown(app: Application) -> None:
+    task: Optional[asyncio.Task] = app.bot_data.get("heartbeat_task")
+    if task is not None:
+        task.cancel()
 
 
 def main() -> int:
@@ -93,7 +119,13 @@ def main() -> int:
 
     setup_logging(os.environ.get("LOG_LEVEL", "INFO"))
 
-    application = ApplicationBuilder().token(token).post_init(_post_init).build()
+    application = (
+        ApplicationBuilder()
+        .token(token)
+        .post_init(_post_init)
+        .post_shutdown(_post_shutdown)
+        .build()
+    )
     # No CommandHandler at all: every message goes through the same parser,
     # including one that happens to start with "/".
     application.add_handler(MessageHandler(filters.TEXT | filters.CAPTION, on_message))
