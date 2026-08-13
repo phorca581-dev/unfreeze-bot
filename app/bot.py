@@ -12,8 +12,14 @@ import asyncio
 import logging
 from typing import Optional
 
-from telegram import Update
-from telegram.ext import Application, ApplicationBuilder, MessageHandler, filters
+from telegram import BotCommand, Update
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    CommandHandler,
+    MessageHandler,
+    filters,
+)
 
 from app import handlers
 from app.config import Config, ConfigError
@@ -22,36 +28,52 @@ from app.healthcheck import touch_heartbeat
 
 log = logging.getLogger(__name__)
 
-# No commands: the interface is a plain message containing phone numbers.
+# The command a group message must start with. In a private chat with an
+# owner a bare list of numbers is enough; in a group the intent has to be
+# explicit, because everything else said there is ordinary conversation.
+UNFREEZE_COMMAND = "unfreeze"
+
+COMMANDS = [BotCommand(UNFREEZE_COMMAND, "解封門號，例如 /unfreeze 727669645 716801764")]
 
 
-def build_audience_filter(cfg: Config):
-    """Where the bot will act: owners in private, and specific groups.
+def build_audience_filters(cfg: Config):
+    """Where the bot will act, as (owner_private, allowed_group).
 
-    Built as a filter rather than checked inside the handler so that a message
+    Built as filters rather than checks inside the handler so that a message
     from anywhere else matches nothing at all — no reply, and no code path
     that could act on it by mistake.
     """
-    clauses = []
-    if cfg.owner_user_ids:
-        clauses.append(
-            filters.ChatType.PRIVATE & filters.User(user_id=list(cfg.owner_user_ids))
-        )
-    if cfg.allowed_chat_ids:
-        # ChatType.GROUPS covers both group and supergroup.
-        clauses.append(
-            filters.ChatType.GROUPS & filters.Chat(chat_id=list(cfg.allowed_chat_ids))
-        )
-    if not clauses:
+    if not cfg.owner_user_ids and not cfg.allowed_chat_ids:
         raise ConfigError(
             "neither OWNER_USER_IDS nor ALLOWED_CHAT_IDS is set; "
             "the bot would ignore every message"
         )
 
-    allowed = clauses[0]
-    for clause in clauses[1:]:
-        allowed = allowed | clause
-    return allowed
+    owner_private = None
+    if cfg.owner_user_ids:
+        owner_private = (
+            filters.ChatType.PRIVATE & filters.User(user_id=list(cfg.owner_user_ids))
+        )
+
+    allowed_group = None
+    if cfg.allowed_chat_ids:
+        # ChatType.GROUPS covers both group and supergroup.
+        allowed_group = (
+            filters.ChatType.GROUPS & filters.Chat(chat_id=list(cfg.allowed_chat_ids))
+        )
+
+    return owner_private, allowed_group
+
+
+def build_audience_filter(cfg: Config):
+    """Everywhere the bot may act, as one filter. Used to spot the messages
+    that belong to nobody, so they can be logged."""
+    owner_private, allowed_group = build_audience_filters(cfg)
+    if owner_private is None:
+        return allowed_group
+    if allowed_group is None:
+        return owner_private
+    return owner_private | allowed_group
 
 
 async def _heartbeat_loop(cfg: Config) -> None:
@@ -68,9 +90,9 @@ def build_application(cfg: Config) -> Application:
 
     async def post_init(app: Application) -> None:
         app.bot_data["heartbeat_task"] = asyncio.create_task(_heartbeat_loop(cfg))
-        # Clear any command menu a previous version registered, so typing "/"
-        # no longer suggests commands that do not exist.
-        await app.bot.set_my_commands([])
+        # Publish the command so typing "/" in a group offers it. Purely a
+        # client-side hint: the handler is what actually enforces anything.
+        await app.bot.set_my_commands(COMMANDS)
         me = await app.bot.get_me()
         log.info(
             "bot online as @%s (id=%s) — private chat: %s | groups: %s",
@@ -97,27 +119,50 @@ def build_application(cfg: Config) -> Application:
     application.bot_data["config"] = cfg
     application.bot_data["engine"] = engine
 
-    # Two independent permissions, combined with OR:
+    # Two audiences, each with its own way of asking:
     #
-    #   a private chat is allowed only for an owner
-    #   a group is allowed by its chat id, and then to every member of it
+    #   private chat, owner only  — a bare list of numbers is enough
+    #   whitelisted group         — must start with /unfreeze
     #
-    # For group messages to arrive at all, BotFather's privacy mode must be
-    # DISABLED (/setprivacy → Disable). With it on, a bot without commands
-    # receives nothing in a group — and the change only applies to groups
-    # joined afterwards, so an existing group needs the bot removed and added
-    # again.
-    allowed = build_audience_filter(cfg)
+    # The group rule is not just about noise. In a group the bot sees other
+    # people's conversation, and a message that merely happens to contain
+    # digits — an order number, an amount, a date — must never be read as an
+    # instruction. Requiring the command makes the intent explicit.
+    owner_private, allowed_group = build_audience_filters(cfg)
 
-    application.add_handler(
-        MessageHandler(allowed & (filters.TEXT | filters.CAPTION), handlers.message_handler)
-    )
-    # Runs in a later group, so it sees the updates the handler above refused.
-    # Without it a wrong chat id is undiagnosable: the bot is silent either
-    # way, and there is no other way to learn a group's id.
-    application.add_handler(
-        MessageHandler(~allowed, handlers.log_denied), group=1
-    )
+    if allowed_group is not None:
+        # CommandHandler also matches /unfreeze@BotName, which is how Telegram
+        # clients write it when several bots share a group.
+        application.add_handler(
+            CommandHandler(
+                UNFREEZE_COMMAND, handlers.message_handler, filters=allowed_group
+            )
+        )
+
+    if owner_private is not None:
+        application.add_handler(
+            MessageHandler(
+                owner_private & (filters.TEXT | filters.CAPTION),
+                handlers.message_handler,
+            )
+        )
+
+    # Runs in a later group, so it sees what the handlers above refused, and
+    # only for private chats: someone who found the bot and messaged it
+    # directly is worth a line in the log.
+    #
+    # Groups are not logged at all. A group the bot has been added to but that
+    # is not whitelisted is simply not its business, and inside a whitelisted
+    # group the handler already logs every /unfreeze it acts on. The cost is
+    # that a group's chat id can no longer be read out of the log — see the
+    # README for how to obtain it.
+    if owner_private is not None:
+        application.add_handler(
+            MessageHandler(
+                filters.ChatType.PRIVATE & ~owner_private, handlers.log_denied
+            ),
+            group=1,
+        )
     application.add_error_handler(handlers.error_handler)
 
     return application

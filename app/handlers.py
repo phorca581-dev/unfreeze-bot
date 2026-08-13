@@ -81,20 +81,17 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 async def log_denied(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Record a message the bot is not permitted to act on, and say nothing.
+    """Record a private message from someone who is not an owner, and say
+    nothing back.
 
-    Silence is the right response — replying would confirm the bot's presence
-    to a chat that has no business with it — but silence is also impossible to
-    debug, and a group's id cannot be discovered any other way. So the id
-    needed to whitelist the chat is written to the log instead.
+    Silence is the right reply — answering would confirm the bot exists to
+    someone with no business with it — but a stranger who has found the bot
+    and is messaging it is worth knowing about.
     """
-    chat = update.effective_chat
     user = update.effective_user
     log.info(
-        "ignored message: chat_id=%s chat_type=%s chat_title=%r user_id=%s username=%s",
-        getattr(chat, "id", None), getattr(chat, "type", None),
-        getattr(chat, "title", None), getattr(user, "id", None),
-        getattr(user, "username", None),
+        "ignored private message: user_id=%s username=%s",
+        getattr(user, "id", None), getattr(user, "username", None),
     )
 
 
