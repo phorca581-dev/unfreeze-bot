@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import FrozenSet, Optional
 
 from sqlalchemy.engine import make_url
 
@@ -70,6 +70,23 @@ def _int(name: str, default: int) -> int:
         raise ConfigError(f"{name} must be an integer, got {raw!r}") from exc
 
 
+def _int_set(name: str) -> FrozenSet[int]:
+    """Parse a comma-separated list of ids. Group chat ids are negative."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return frozenset()
+    out = set()
+    for chunk in raw.replace(";", ",").split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        try:
+            out.add(int(chunk))
+        except ValueError as exc:
+            raise ConfigError(f"{name} contains a non-integer id: {chunk!r}") from exc
+    return frozenset(out)
+
+
 def _bool(name: str, default: bool) -> bool:
     raw = os.environ.get(name)
     if raw is None or not raw.strip():
@@ -86,9 +103,16 @@ def _bool(name: str, default: bool) -> bool:
 class Config:
     # --- Telegram ---
     bot_token: str
-    # There is no sender whitelist: the bot responds to anyone, in private
-    # chats and groups alike. This cap on a single message is therefore the
-    # only limit on how much one message can change.
+    # Where the bot is allowed to act, expressed as two separate rules:
+    #
+    #   private chat  — only these users (the owners)
+    #   group chat    — only these chats, and then any member of them
+    #
+    # Everything else is ignored without a reply. Both are ids, not names:
+    # group ids are negative, and a supergroup id starts with -100.
+    owner_user_ids: FrozenSet[int] = frozenset()
+    allowed_chat_ids: FrozenSet[int] = frozenset()
+    # Cap on a single message, the limit on how much one message can change.
     max_phones_per_cmd: int = 100
 
     # --- Database ---
@@ -134,6 +158,10 @@ class Config:
         if self.max_phones_per_cmd < 1:
             raise ConfigError("MAX_PHONES_PER_CMD must be >= 1")
 
+    @property
+    def has_audience(self) -> bool:
+        return bool(self.owner_user_ids or self.allowed_chat_ids)
+
 
 def load_config(require_telegram: bool = True) -> Config:
     """Build a Config from the environment.
@@ -167,6 +195,8 @@ def load_config(require_telegram: bool = True) -> Config:
 
     return Config(
         bot_token=_required("BOT_TOKEN") if require_telegram else os.environ.get("BOT_TOKEN", ""),
+        owner_user_ids=_int_set("OWNER_USER_IDS"),
+        allowed_chat_ids=_int_set("ALLOWED_CHAT_IDS"),
         max_phones_per_cmd=_int("MAX_PHONES_PER_CMD", 100),
         db_url=db_url,
         db_host=db_host,

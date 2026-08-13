@@ -80,6 +80,24 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     await _reply(update, formatter.format_batch(batch))
 
 
+async def log_denied(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Record a message the bot is not permitted to act on, and say nothing.
+
+    Silence is the right response — replying would confirm the bot's presence
+    to a chat that has no business with it — but silence is also impossible to
+    debug, and a group's id cannot be discovered any other way. So the id
+    needed to whitelist the chat is written to the log instead.
+    """
+    chat = update.effective_chat
+    user = update.effective_user
+    log.info(
+        "ignored message: chat_id=%s chat_type=%s chat_title=%r user_id=%s username=%s",
+        getattr(chat, "id", None), getattr(chat, "type", None),
+        getattr(chat, "title", None), getattr(user, "id", None),
+        getattr(user, "username", None),
+    )
+
+
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Last line of defence: log the traceback, tell the user something broke."""
     # Transient connectivity blips (host asleep, DNS hiccup, Telegram 5xx) are

@@ -16,13 +16,42 @@ from telegram import Update
 from telegram.ext import Application, ApplicationBuilder, MessageHandler, filters
 
 from app import handlers
-from app.config import Config
+from app.config import Config, ConfigError
 from app.db.engine import create_engine_from_config
 from app.healthcheck import touch_heartbeat
 
 log = logging.getLogger(__name__)
 
 # No commands: the interface is a plain message containing phone numbers.
+
+
+def build_audience_filter(cfg: Config):
+    """Where the bot will act: owners in private, and specific groups.
+
+    Built as a filter rather than checked inside the handler so that a message
+    from anywhere else matches nothing at all — no reply, and no code path
+    that could act on it by mistake.
+    """
+    clauses = []
+    if cfg.owner_user_ids:
+        clauses.append(
+            filters.ChatType.PRIVATE & filters.User(user_id=list(cfg.owner_user_ids))
+        )
+    if cfg.allowed_chat_ids:
+        # ChatType.GROUPS covers both group and supergroup.
+        clauses.append(
+            filters.ChatType.GROUPS & filters.Chat(chat_id=list(cfg.allowed_chat_ids))
+        )
+    if not clauses:
+        raise ConfigError(
+            "neither OWNER_USER_IDS nor ALLOWED_CHAT_IDS is set; "
+            "the bot would ignore every message"
+        )
+
+    allowed = clauses[0]
+    for clause in clauses[1:]:
+        allowed = allowed | clause
+    return allowed
 
 
 async def _heartbeat_loop(cfg: Config) -> None:
@@ -44,8 +73,10 @@ def build_application(cfg: Config) -> Application:
         await app.bot.set_my_commands([])
         me = await app.bot.get_me()
         log.info(
-            "bot online as @%s (id=%s) — open to all senders, groups included",
+            "bot online as @%s (id=%s) — private chat: %s | groups: %s",
             me.username, me.id,
+            ",".join(str(i) for i in sorted(cfg.owner_user_ids)) or "nobody",
+            ",".join(str(i) for i in sorted(cfg.allowed_chat_ids)) or "none",
         )
 
     async def post_shutdown(app: Application) -> None:
@@ -66,15 +97,26 @@ def build_application(cfg: Config) -> Application:
     application.bot_data["config"] = cfg
     application.bot_data["engine"] = engine
 
-    # Every text message is handled, from anyone, in private chats and groups
-    # alike. There is no sender whitelist: the bot acts on whatever it is
-    # given. MAX_PHONES_PER_CMD is the only limit on a single message.
+    # Two independent permissions, combined with OR:
+    #
+    #   a private chat is allowed only for an owner
+    #   a group is allowed by its chat id, and then to every member of it
     #
     # For group messages to arrive at all, BotFather's privacy mode must be
     # DISABLED (/setprivacy → Disable). With it on, a bot without commands
-    # receives nothing in a group.
+    # receives nothing in a group — and the change only applies to groups
+    # joined afterwards, so an existing group needs the bot removed and added
+    # again.
+    allowed = build_audience_filter(cfg)
+
     application.add_handler(
-        MessageHandler(filters.TEXT | filters.CAPTION, handlers.message_handler)
+        MessageHandler(allowed & (filters.TEXT | filters.CAPTION), handlers.message_handler)
+    )
+    # Runs in a later group, so it sees the updates the handler above refused.
+    # Without it a wrong chat id is undiagnosable: the bot is silent either
+    # way, and there is no other way to learn a group's id.
+    application.add_handler(
+        MessageHandler(~allowed, handlers.log_denied), group=1
     )
     application.add_error_handler(handlers.error_handler)
 
