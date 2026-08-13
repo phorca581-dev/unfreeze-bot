@@ -1,0 +1,33 @@
+services:
+  unfreeze-bot:
+    build: .
+    image: unfreeze-bot:latest
+    container_name: unfreeze-bot
+    restart: unless-stopped
+    env_file: .env
+    # ⚠️ Exactly one instance. Two processes polling the same bot token get
+    # 409 Conflict from Telegram and updates are split randomly between them.
+    # Deploy stop-then-start; never rolling-update this service.
+    deploy:
+      replicas: 1
+    # No `ports:` — the bot only makes outbound connections (443 Telegram,
+    # 3306 RDS). Nothing needs to reach it.
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    # mode is explicit: the container runs as uid 10001 and must be able to
+    # write the heartbeat file into these tmpfs mounts.
+    tmpfs:
+      - /tmp:mode=1777
+      - /var/run/unfreeze-bot:mode=1777
