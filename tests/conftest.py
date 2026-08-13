@@ -18,8 +18,7 @@ FROZEN_UNTIL = datetime(2027, 1, 1, 12, 0, 0)
 def cfg() -> Config:
     return Config(
         bot_token="test-token",
-        allowed_user_ids=frozenset({1}),
-        max_phones_per_cmd=10,
+        max_phones_per_cmd=100,
         db_host="localhost",
         db_user="unfreeze_bot",
         db_password="x",

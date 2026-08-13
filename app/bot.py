@@ -12,14 +12,8 @@ import asyncio
 import logging
 from typing import Optional
 
-from telegram import BotCommand, Update
-from telegram.ext import (
-    Application,
-    ApplicationBuilder,
-    CommandHandler,
-    MessageHandler,
-    filters,
-)
+from telegram import Update
+from telegram.ext import Application, ApplicationBuilder, MessageHandler, filters
 
 from app import handlers
 from app.config import Config
@@ -28,12 +22,7 @@ from app.healthcheck import touch_heartbeat
 
 log = logging.getLogger(__name__)
 
-COMMANDS = [
-    BotCommand("check", "查詢門號凍結狀態（唯讀）"),
-    BotCommand("unfreeze", "解封門號"),
-    BotCommand("ping", "確認 bot 活著"),
-    BotCommand("help", "顯示說明"),
-]
+# No commands: the interface is a plain message containing phone numbers.
 
 
 async def _heartbeat_loop(cfg: Config) -> None:
@@ -50,9 +39,14 @@ def build_application(cfg: Config) -> Application:
 
     async def post_init(app: Application) -> None:
         app.bot_data["heartbeat_task"] = asyncio.create_task(_heartbeat_loop(cfg))
-        await app.bot.set_my_commands(COMMANDS)
+        # Clear any command menu a previous version registered, so typing "/"
+        # no longer suggests commands that do not exist.
+        await app.bot.set_my_commands([])
         me = await app.bot.get_me()
-        log.info("bot online as @%s (id=%s)", me.username, me.id)
+        log.info(
+            "bot online as @%s (id=%s) — open to all senders, groups included",
+            me.username, me.id,
+        )
 
     async def post_shutdown(app: Application) -> None:
         task: Optional[asyncio.Task] = app.bot_data.get("heartbeat_task")
@@ -72,19 +66,15 @@ def build_application(cfg: Config) -> Application:
     application.bot_data["config"] = cfg
     application.bot_data["engine"] = engine
 
-    # Whitelist is applied at the handler level, so a message from anyone else
-    # matches nothing and is silently dropped — no reply, no log spam.
-    allowed = filters.User(user_id=list(cfg.allowed_user_ids)) & filters.ChatType.PRIVATE
-
-    application.add_handler(CommandHandler("start", handlers.help_command, filters=allowed))
-    application.add_handler(CommandHandler("help", handlers.help_command, filters=allowed))
-    application.add_handler(CommandHandler("ping", handlers.ping_command, filters=allowed))
-    application.add_handler(CommandHandler("check", handlers.check_command, filters=allowed))
+    # Every text message is handled, from anyone, in private chats and groups
+    # alike. There is no sender whitelist: the bot acts on whatever it is
+    # given. MAX_PHONES_PER_CMD is the only limit on a single message.
+    #
+    # For group messages to arrive at all, BotFather's privacy mode must be
+    # DISABLED (/setprivacy → Disable). With it on, a bot without commands
+    # receives nothing in a group.
     application.add_handler(
-        CommandHandler("unfreeze", handlers.unfreeze_command, filters=allowed)
-    )
-    application.add_handler(
-        MessageHandler(allowed & filters.COMMAND, handlers.unknown_command)
+        MessageHandler(filters.TEXT | filters.CAPTION, handlers.message_handler)
     )
     application.add_error_handler(handlers.error_handler)
 
@@ -93,8 +83,8 @@ def build_application(cfg: Config) -> Application:
 
 def run(cfg: Config) -> None:
     application = build_application(cfg)
-    # drop_pending_updates: after downtime, a backlog of queued /unfreeze
-    # commands must NOT all execute at startup.
+    # drop_pending_updates: after downtime, a backlog of queued messages must
+    # NOT all execute at startup — every one of them is a write.
     application.run_polling(
         poll_interval=0.0,
         timeout=30,

@@ -1,10 +1,13 @@
-"""Telegram command handlers. Thin: parse → call service → format."""
+"""Telegram message handling. Thin: parse → call service → format.
+
+No commands. Any message from a whitelisted user is scanned for all-digit
+tokens and every one of them is unfrozen.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import List
 
 from telegram import Update
 from telegram.constants import ChatAction, ParseMode
@@ -13,21 +16,16 @@ from telegram.ext import ContextTypes
 
 from app import formatter
 from app.config import Config
-from app.parser import split_tokens
+from app.parser import extract_ids
 from app.services import unfreeze as service
 
 log = logging.getLogger(__name__)
 
-HELP_TEXT = (
-    "<b>unfreeze-bot</b>\n\n"
-    "<code>/check &lt;門號&gt; [門號 …]</code>\n"
-    "   唯讀查詢：unfreeze_at 與 self-exclusion 狀態\n\n"
-    "<code>/unfreeze &lt;門號&gt; [門號 …]</code>\n"
-    "   解封：清空 unfreeze_at、刪除 self-exclusion 紀錄\n\n"
-    "<code>/ping</code>  確認 bot 活著（不碰資料庫）\n"
-    "<code>/help</code>  顯示這則說明\n\n"
-    "門號可用 <code>0721221619</code>、<code>254721221619</code>、"
-    "<code>+254 721 221 619</code>，以空白或逗號分隔多筆。"
+HELP_NO_IDS = (
+    "沒有解析到任何 id。\n\n"
+    "請用空格或換行分隔，每個 id 必須是純數字，例如：\n"
+    "<pre>727669645\n716801764</pre>\n"
+    "id 後面接的說明文字會被忽略。"
 )
 
 
@@ -45,69 +43,41 @@ async def _reply(update: Update, message: str) -> None:
         )
 
 
-def _collect_phones(context: ContextTypes.DEFAULT_TYPE, cfg: Config):
-    """Return (phones, error_message)."""
-    phones: List[str] = split_tokens(" ".join(context.args or []))
-    if not phones:
-        return [], "請附上至少一個門號，例如 <code>/check 0721221619</code>"
-    if len(phones) > cfg.max_phones_per_cmd:
-        return [], "一次最多 {} 個門號，你給了 {} 個。".format(
-            cfg.max_phones_per_cmd, len(phones)
+async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    cfg: Config = context.application.bot_data["config"]
+    engine = context.application.bot_data["engine"]
+
+    message = update.effective_message
+    text = message.text or message.caption or ""
+    unfreeze_ids = extract_ids(text)
+    actor = _actor(update)
+
+    if not unfreeze_ids:
+        log.info("no ids parsed from message by actor=%s", actor)
+        await _reply(update, HELP_NO_IDS)
+        return
+
+    # A cap on one message is the last cheap guard before a write: a pasted
+    # chat log full of numbers should be refused, not executed.
+    if len(unfreeze_ids) > cfg.max_phones_per_cmd:
+        log.warning(
+            "refused oversized batch actor=%s count=%d limit=%d",
+            actor, len(unfreeze_ids), cfg.max_phones_per_cmd,
         )
-    return phones, None
-
-
-async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _reply(update, HELP_TEXT)
-
-
-async def ping_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Liveness check that deliberately does not touch the database."""
-    user = update.effective_user
-    await _reply(
-        update,
-        "pong 🏓\nuser_id: <code>{}</code>\nchat_id: <code>{}</code>".format(
-            getattr(user, "id", "?"), update.effective_chat.id
-        ),
-    )
-
-
-async def check_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    cfg: Config = context.application.bot_data["config"]
-    engine = context.application.bot_data["engine"]
-
-    phones, err = _collect_phones(context, cfg)
-    if err:
-        await _reply(update, err)
+        await _reply(
+            update,
+            "一次最多 {} 個門號，這則訊息解析出 {} 個，未執行任何操作。".format(
+                cfg.max_phones_per_cmd, len(unfreeze_ids)
+            ),
+        )
         return
 
-    actor = _actor(update)
-    log.info("check actor=%s phones=%s", actor, phones)
-    await update.effective_chat.send_action(ChatAction.TYPING)
+    log.info("unfreeze requested actor=%s ids=%s", actor, " ".join(unfreeze_ids))
+    await message.reply_chat_action(ChatAction.TYPING)
 
-    batch = await asyncio.to_thread(service.check, engine, cfg, phones, actor)
+    # The database work blocks; keep it off the polling event loop.
+    batch = await asyncio.to_thread(service.unfreeze, engine, cfg, unfreeze_ids, actor)
     await _reply(update, formatter.format_batch(batch))
-
-
-async def unfreeze_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    cfg: Config = context.application.bot_data["config"]
-    engine = context.application.bot_data["engine"]
-
-    phones, err = _collect_phones(context, cfg)
-    if err:
-        await _reply(update, err)
-        return
-
-    actor = _actor(update)
-    log.info("unfreeze requested actor=%s phones=%s", actor, phones)
-    await update.effective_chat.send_action(ChatAction.TYPING)
-
-    batch = await asyncio.to_thread(service.unfreeze, engine, cfg, phones, actor)
-    await _reply(update, formatter.format_batch(batch))
-
-
-async def unknown_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _reply(update, "不認得這個指令。/help 看可用指令。")
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:

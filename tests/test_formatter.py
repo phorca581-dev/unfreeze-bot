@@ -53,7 +53,7 @@ def test_held_back_matches_get_their_own_section(engine, cfg):
         conn.execute(
             text(
                 "INSERT INTO users (id, phone_number, unfreeze_at, balance, status)"
-                " VALUES (5, '254721221619', :ts, 1, 'active')"
+                " VALUES (5, '0721221619', :ts, 1, 'active')"
             ),
             {"ts": FROZEN_UNTIL},
         )
@@ -79,7 +79,7 @@ def _big_batch(n: int) -> BatchResult:
         PhoneResult(
             raw="07212216{:02d}".format(i),
             status=Status.UNFROZEN,
-            normalized="7212216{:02d}".format(i),
+            phone_number="07212216{:02d}".format(i),
             user=UserRow(id=i, phone_number="07212216{:02d}".format(i), unfreeze_at=None),
             unfreeze_at_before=datetime(2027, 1, 1),
             deleted_exclusions=1,

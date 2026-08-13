@@ -1,8 +1,8 @@
 """Minimal .env loader.
 
-docker-compose reads .env via `env_file`, but running `python -m app.hello`
-directly does not, which makes the local and container behaviour differ in a
-way that is confusing exactly when you are debugging connectivity.
+docker-compose reads .env via `env_file`, but running `python -m app` directly
+does not, which makes the local and container behaviour differ in a way that
+is confusing exactly when you are debugging connectivity.
 
 Real environment variables always win, so an injected secret is never
 overwritten by a stale .env left on a box. Not a full dotenv implementation:

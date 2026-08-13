@@ -17,36 +17,69 @@ import time
 from typing import List, Optional, Sequence
 
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import Config
 from app.db import queries
 from app.models import BatchResult, PhoneResult, Status, UserRow
-from app.parser import lookup_variants, normalize
+from app.parser import as_phone_number
 
 log = logging.getLogger(__name__)
 
 
-def _resolve(conn, cfg: Config, raw: str) -> PhoneResult:
-    """Normalise + look up one phone number. Shared prologue of both actions."""
-    nsn = normalize(raw, cfg.country_code, cfg.nsn_length, cfg.nsn_prefixes)
-    if nsn is None:
-        return PhoneResult(raw=raw, status=Status.INVALID, detail="not a valid phone number")
+def _partition(phones: Sequence[str], results: List[PhoneResult]) -> List[PhoneResult]:
+    """Split the input into results, returning the ones worth querying.
 
-    variants = lookup_variants(nsn, cfg.country_code, cfg.db_format)
-    users = queries.find_users_by_phone(conn, cfg, variants)
-    if not users:
-        return PhoneResult(raw=raw, normalized=nsn, status=Status.NOT_FOUND)
-    if len(users) > 1:
-        return PhoneResult(
-            raw=raw,
-            normalized=nsn,
-            status=Status.AMBIGUOUS,
-            detail="matched {} user rows: {}".format(
-                len(users), ", ".join(str(u.id) for u in users)
-            ),
+    A token is either a usable phone number — kept verbatim, leading zeros and
+    all — or it is not, in which case it never reaches the database. Appends
+    every token to `results` so input order is preserved.
+    """
+    pending: List[PhoneResult] = []
+    for raw in phones:
+        token = as_phone_number(raw)
+        if token is None:
+            results.append(
+                PhoneResult(raw=raw, status=Status.INVALID, detail="not a digit string")
+            )
+            continue
+        res = PhoneResult(raw=raw, phone_number=token, status=Status.NOT_FOUND)
+        results.append(res)
+        pending.append(res)
+    return pending
+
+
+def _index_by_phone(users) -> dict:
+    by_phone: dict = {}
+    for user in users:
+        by_phone.setdefault(user.phone_number, []).append(user)
+    return by_phone
+
+
+def _assign(res: PhoneResult, matches: List[UserRow]) -> None:
+    if not matches:
+        res.status = Status.NOT_FOUND
+    elif len(matches) > 1:
+        res.status = Status.AMBIGUOUS
+        res.detail = "matched {} user rows: {}".format(
+            len(matches), ", ".join(str(u.id) for u in matches)
         )
-    return PhoneResult(raw=raw, normalized=nsn, status=Status.FROZEN, user=users[0])
+    else:
+        res.user = matches[0]
+        res.unfreeze_at_before = matches[0].unfreeze_at
+        res.status = Status.FOUND
+
+
+def _resolve(conn, cfg: Config, raw: str) -> PhoneResult:
+    """Look up one phone number. Shared prologue of the read-only actions."""
+    token = as_phone_number(raw)
+    if token is None:
+        return PhoneResult(raw=raw, status=Status.INVALID, detail="not a digit string")
+
+    users = queries.find_users_by_phone(conn, cfg, [token])
+    res = PhoneResult(raw=raw, phone_number=token, status=Status.NOT_FOUND)
+    _assign(res, users)
+    if res.status is Status.FOUND:
+        res.status = Status.FROZEN
+    return res
 
 
 def lookup(engine: Engine, cfg: Config, phones: Sequence[str], actor: str) -> BatchResult:
@@ -58,54 +91,27 @@ def lookup(engine: Engine, cfg: Config, phones: Sequence[str], actor: str) -> Ba
     """
     started = time.monotonic()
     results: List[PhoneResult] = []
-    pending: List[PhoneResult] = []
-    variants_of: List[List[str]] = []
-
-    for raw in phones:
-        nsn = normalize(raw, cfg.country_code, cfg.nsn_length, cfg.nsn_prefixes)
-        if nsn is None:
-            results.append(
-                PhoneResult(raw=raw, status=Status.INVALID, detail="not a valid phone number")
-            )
-            continue
-        res = PhoneResult(raw=raw, normalized=nsn, status=Status.NOT_FOUND)
-        results.append(res)
-        pending.append(res)
-        variants_of.append(lookup_variants(nsn, cfg.country_code, cfg.db_format))
+    pending = _partition(phones, results)
 
     if pending:
         try:
             with engine.connect() as conn:
-                all_variants = sorted({v for variants in variants_of for v in variants})
-                users = queries.find_users_by_phone(conn, cfg, all_variants)
+                tokens = sorted({res.phone_number for res in pending})
+                by_phone = _index_by_phone(queries.find_users_by_phone(conn, cfg, tokens))
 
-                by_phone = {}
-                for user in users:
-                    by_phone.setdefault(user.phone_number, []).append(user)
-
-                for res, variants in zip(pending, variants_of):
-                    matches = [
-                        user for variant in variants for user in by_phone.get(variant, [])
-                    ]
-                    if not matches:
-                        res.status = Status.NOT_FOUND
-                    elif len(matches) > 1:
-                        res.status = Status.AMBIGUOUS
-                        res.detail = "matched {} user rows: {}".format(
-                            len(matches), ", ".join(str(u.id) for u in matches)
-                        )
-                    else:
-                        res.user = matches[0]
-                        res.unfreeze_at_before = matches[0].unfreeze_at
-                        res.status = Status.FOUND
+                for res in pending:
+                    _assign(res, by_phone.get(res.phone_number, []))
 
                 log.info(
-                    "lookup actor=%s requested=%d found=%d variants_queried=%d",
-                    actor, len(phones),
+                    "lookup actor=%s requested=%d queried=%d found=%d",
+                    actor, len(phones), len(tokens),
                     sum(1 for r in pending if r.status is Status.FOUND),
-                    len(all_variants),
                 )
-        except SQLAlchemyError as exc:
+        except Exception as exc:
+            # Deliberately broad. Anything that goes wrong here has to come
+            # back as a reportable result: a handler that raises leaves the
+            # person who sent the message with no answer at all, which is the
+            # worst possible outcome for a tool people use interactively.
             log.exception("lookup failed")
             detail = _db_error(exc)
             for res in pending:
@@ -134,7 +140,7 @@ def check(engine: Engine, cfg: Config, phones: Sequence[str], actor: str) -> Bat
                     res.exclusions_before = queries.select_exclusions(conn, cfg, user.id)
                     frozen = user.is_frozen or bool(res.exclusions_before)
                     res.status = Status.FROZEN if frozen else Status.ALREADY_CLEAR
-        except SQLAlchemyError as exc:
+        except Exception as exc:
             log.exception("check failed for %r", raw)
             res = PhoneResult(raw=raw, status=Status.ERROR, detail=_db_error(exc))
         results.append(res)
@@ -166,22 +172,10 @@ def unfreeze(engine: Engine, cfg: Config, phones: Sequence[str], actor: str) -> 
     rows_updated = 0
     exclusions_deleted = 0
 
-    # --- step 1: normalise, off-database -----------------------------------
+    # --- step 1: sort usable tokens from unusable, off-database -------------
     # `results` stays in input order; `pending` holds references to the subset
     # that is worth a database round trip.
-    pending: List[PhoneResult] = []
-    variants_of: List[List[str]] = []
-    for raw in phones:
-        nsn = normalize(raw, cfg.country_code, cfg.nsn_length, cfg.nsn_prefixes)
-        if nsn is None:
-            results.append(
-                PhoneResult(raw=raw, status=Status.INVALID, detail="not a valid phone number")
-            )
-            continue
-        res = PhoneResult(raw=raw, normalized=nsn, status=Status.NOT_FOUND)
-        results.append(res)
-        pending.append(res)
-        variants_of.append(lookup_variants(nsn, cfg.country_code, cfg.db_format))
+    pending = _partition(phones, results)
 
     if not pending:
         return BatchResult(
@@ -192,38 +186,24 @@ def unfreeze(engine: Engine, cfg: Config, phones: Sequence[str], actor: str) -> 
     try:
         with engine.begin() as conn:
             # --- step 2: one lookup for the entire batch --------------------
-            all_variants = sorted({v for variants in variants_of for v in variants})
-            users = queries.find_users_by_phone(conn, cfg, all_variants)
-            by_phone = {}
-            for user in users:
-                by_phone.setdefault(user.phone_number, []).append(user)
+            tokens = sorted({res.phone_number for res in pending})
+            by_phone = _index_by_phone(queries.find_users_by_phone(conn, cfg, tokens))
 
             target_phones: List[str] = []
             target_ids: List[int] = []
             not_found: List[str] = []
 
-            for res, variants in zip(pending, variants_of):
-                matches = [
-                    user for variant in variants for user in by_phone.get(variant, [])
-                ]
-                if not matches:
-                    res.status = Status.NOT_FOUND
+            for res in pending:
+                # AMBIGUOUS is held back deliberately: matching the UPDATE on
+                # phone_number would hit every one of those rows.
+                _assign(res, by_phone.get(res.phone_number, []))
+                if res.status is Status.NOT_FOUND:
                     not_found.append(res.raw)
-                    continue
-                if len(matches) > 1:
-                    # Matching the UPDATE on phone_number would hit every one
-                    # of these rows, so the whole token is held back.
-                    res.status = Status.AMBIGUOUS
-                    res.detail = "matched {} user rows: {}".format(
-                        len(matches), ", ".join(str(u.id) for u in matches)
-                    )
-                    continue
-                user = matches[0]
-                res.user = user
-                res.unfreeze_at_before = user.unfreeze_at
-                res.status = Status.UNFROZEN if user.is_frozen else Status.ALREADY_CLEAR
-                target_phones.append(user.phone_number)
-                target_ids.append(user.id)
+                elif res.status is Status.FOUND:
+                    user = res.user
+                    res.status = Status.UNFROZEN if user.is_frozen else Status.ALREADY_CLEAR
+                    target_phones.append(user.phone_number)
+                    target_ids.append(user.id)
 
             # --- steps 3 & 4: the two writes --------------------------------
             rows_updated = queries.clear_unfreeze_at_by_phone(conn, cfg, target_phones)
@@ -235,7 +215,7 @@ def unfreeze(engine: Engine, cfg: Config, phones: Sequence[str], actor: str) -> 
                 actor, len(phones), len(target_ids), rows_updated, exclusions_deleted,
                 " ".join(not_found), " ".join(str(i) for i in target_ids),
             )
-    except SQLAlchemyError as exc:
+    except Exception as exc:
         log.exception("unfreeze batch failed, rolled back")
         detail = _db_error(exc)
         for res in pending:

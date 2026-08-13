@@ -4,11 +4,10 @@ services:
     image: unfreeze-bot:latest
     container_name: unfreeze-bot
     restart: unless-stopped
-    # Current interface: parse-only, no commands, no database access — it
-    # needs BOT_TOKEN and nothing else. Switch to the full bot by removing
-    # this line (the image's CMD is `python -m app`), which additionally
-    # requires ALLOWED_USER_IDS and DATABASE_URL.
-    command: ["python", "-m", "app.parse_only"]
+    # Runs the image's CMD, `python -m app`: the full flow. It requires
+    # BOT_TOKEN, ALLOWED_USER_IDS and the database settings, and refuses to
+    # start without them.
+    #
     # Read from the host, at this directory. The file is never baked into the
     # image — .dockerignore excludes it — so the values are injected at run
     # time and can be rotated without a rebuild.

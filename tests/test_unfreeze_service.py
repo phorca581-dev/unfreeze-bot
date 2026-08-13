@@ -89,11 +89,15 @@ def test_unfreeze_is_idempotent(engine, cfg):
     assert _unfreeze_at(engine, cfg, 1) is None
 
 
-def test_unfreeze_matches_regardless_of_stored_format(engine, cfg):
-    """User 4 is stored as 254…; the caller typed the local 0… spelling."""
-    (res,) = service.unfreeze(engine, cfg, ["0721221622"], actor="test").results
-    assert res.status is Status.ALREADY_CLEAR
-    assert res.user.id == 4
+def test_the_stored_string_must_match_exactly(engine, cfg):
+    """User 4 is stored as 254721221622. A different spelling is a different
+    number, so the local-format version matches nothing."""
+    (miss,) = service.unfreeze(engine, cfg, ["0721221622"], actor="test").results
+    assert miss.status is Status.NOT_FOUND
+
+    (hit,) = service.unfreeze(engine, cfg, ["254721221622"], actor="test").results
+    assert hit.status is Status.ALREADY_CLEAR
+    assert hit.user.id == 4
 
 
 def test_unknown_number_is_not_found(engine, cfg):
@@ -105,16 +109,16 @@ def test_unknown_number_is_not_found(engine, cfg):
 def test_invalid_number_never_reaches_the_database(engine, cfg):
     (res,) = service.unfreeze(engine, cfg, ["not-a-phone"], actor="test").results
     assert res.status is Status.INVALID
-    assert res.normalized is None
+    assert res.phone_number is None
 
 
 def test_ambiguous_match_is_refused(engine, cfg):
-    """Same person stored twice in two formats: refuse rather than guess."""
+    """The same number stored on two rows: refuse rather than guess."""
     with engine.begin() as conn:
         conn.execute(
             text(
                 "INSERT INTO users (id, phone_number, unfreeze_at, balance, status)"
-                " VALUES (5, '254721221619', :ts, 1, 'active')"
+                " VALUES (5, '0721221619', :ts, 1, 'active')"
             ),
             {"ts": FROZEN_UNTIL},
         )
@@ -138,11 +142,3 @@ def test_batch_mixes_outcomes_and_counts_them(engine, cfg):
     assert batch.changed_count == 1
     assert batch.failed_count == 2
 
-
-def test_pinned_db_format_only_matches_that_spelling(engine, cfg):
-    import dataclasses
-
-    pinned = dataclasses.replace(cfg, db_format="local")
-    # User 4 is stored as 254…, so a "local"-pinned lookup must miss it.
-    (res,) = service.check(engine, pinned, ["0721221622"], actor="test").results
-    assert res.status is Status.NOT_FOUND

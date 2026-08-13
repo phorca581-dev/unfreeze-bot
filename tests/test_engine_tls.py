@@ -8,7 +8,7 @@ from app.config import Config, ConfigError, load_config
 from app.db.engine import build_connect_args
 
 BASE = dict(
-    bot_token="t", allowed_user_ids=frozenset({1}),
+    bot_token="t",
     db_host="db.example.com", db_user="u", db_password="p", db_name="gta-kenya",
 )
 
@@ -42,7 +42,7 @@ def test_boolean_env_parsing(monkeypatch, raw, expected):
     for key in ("DATABASE_URL", "DB_SSL_CHECK_HOSTNAME"):
         monkeypatch.delenv(key, raising=False)
     for key, value in (
-        ("BOT_TOKEN", "t"), ("ALLOWED_USER_IDS", "1"), ("DB_HOST", "h"),
+        ("BOT_TOKEN", "t"), ("DB_HOST", "h"),
         ("DB_USER", "u"), ("DB_PASSWORD", "p"), ("DB_NAME", "d"),
     ):
         monkeypatch.setenv(key, value)
@@ -53,7 +53,7 @@ def test_boolean_env_parsing(monkeypatch, raw, expected):
 
 def test_unparseable_boolean_is_rejected(monkeypatch):
     for key, value in (
-        ("BOT_TOKEN", "t"), ("ALLOWED_USER_IDS", "1"), ("DB_HOST", "h"),
+        ("BOT_TOKEN", "t"), ("DB_HOST", "h"),
         ("DB_USER", "u"), ("DB_PASSWORD", "p"), ("DB_NAME", "d"),
     ):
         monkeypatch.setenv(key, value)
@@ -67,7 +67,6 @@ def test_unparseable_boolean_is_rejected(monkeypatch):
 def test_tunnelled_url_keeps_the_real_database_name(monkeypatch):
     """A tunnel changes host and port only."""
     monkeypatch.setenv("BOT_TOKEN", "t")
-    monkeypatch.setenv("ALLOWED_USER_IDS", "1")
     monkeypatch.setenv(
         "DATABASE_URL", "mysql+pymysql://unfreeze_bot:p@127.0.0.1:3307/gta-kenya"
     )

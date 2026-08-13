@@ -22,9 +22,8 @@ def main() -> int:
     setup_logging(cfg.log_level)
     log = logging.getLogger("app")
     log.info(
-        "starting unfreeze-bot: db=%s@%s/%s allowed_users=%d max_phones=%d phone_format=%s",
-        cfg.db_user, cfg.db_host, cfg.db_name,
-        len(cfg.allowed_user_ids), cfg.max_phones_per_cmd, cfg.db_format,
+        "starting unfreeze-bot: db=%s@%s/%s max_phones=%d (no sender whitelist)",
+        cfg.db_user, cfg.db_host, cfg.db_name, cfg.max_phones_per_cmd,
     )
     run(cfg)
     return 0

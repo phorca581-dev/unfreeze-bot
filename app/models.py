@@ -40,7 +40,9 @@ class PhoneResult:
 
     raw: str
     status: Status
-    normalized: Optional[str] = None
+    # The token as it will be matched against users.phone_number: identical to
+    # `raw` once it has been accepted, since nothing is rewritten.
+    phone_number: Optional[str] = None
     user: Optional[UserRow] = None
     unfreeze_at_before: Optional[datetime] = None
     unfreeze_at_after: Optional[datetime] = None

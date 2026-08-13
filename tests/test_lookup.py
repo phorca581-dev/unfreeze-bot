@@ -8,7 +8,6 @@ import pytest
 from sqlalchemy import event, text
 
 from app.models import Status
-from app.parse_only import build_lookup_section, build_reply
 from app.services import unfreeze as service
 from tests.conftest import FROZEN_UNTIL
 
@@ -57,17 +56,15 @@ def test_lookup_changes_nothing(engine, cfg):
 
 
 def test_invalid_token_never_reaches_the_database(engine, cfg, sql_log):
-    batch = service.lookup(engine, cfg, ["2026", "garbage"], actor="t")
+    batch = service.lookup(engine, cfg, ["not-a-number", "garbage"], actor="t")
     assert [r.status for r in batch.results] == [Status.INVALID, Status.INVALID]
     assert sql_log == []
 
 
-def test_stored_format_is_reported_back(engine, cfg):
-    """User 4 is stored as 254…; the operator typed the local 0… spelling."""
+def test_a_different_spelling_is_a_different_number(engine, cfg):
+    """User 4 is stored as 254721221622; nothing rewrites the input to match."""
     (res,) = service.lookup(engine, cfg, ["0721221622"], actor="t").results
-    assert res.status is Status.FOUND
-    assert res.raw == "0721221622"
-    assert res.user.phone_number == "254721221622"
+    assert res.status is Status.NOT_FOUND
 
 
 def test_ambiguous_match_is_flagged(engine, cfg):
@@ -75,7 +72,7 @@ def test_ambiguous_match_is_flagged(engine, cfg):
         conn.execute(
             text(
                 "INSERT INTO users (id, phone_number, unfreeze_at, balance, status)"
-                " VALUES (5, '254721221619', :ts, 1, 'active')"
+                " VALUES (5, '0721221619', :ts, 1, 'active')"
             ),
             {"ts": FROZEN_UNTIL},
         )
@@ -104,41 +101,8 @@ def test_connection_failure_is_reported_not_raised(engine, cfg, monkeypatch):
     assert "2003" in batch.results[0].detail
 
 
-class TestReply:
-    def test_found_line_shows_user_id_and_stored_number(self, engine, cfg):
-        batch = service.lookup(engine, cfg, ["0721221622"], actor="t")
-        out = build_lookup_section(batch, None)
-        assert "user_id" in out
-        assert "254721221622" in out
-        assert "找到 1" in out
-
-    def test_missing_line_says_so(self, engine, cfg):
-        batch = service.lookup(engine, cfg, ["0700000000"], actor="t")
-        out = build_lookup_section(batch, None)
-        assert "查無使用者" in out
-        assert "查無 1" in out
-
-    def test_summary_counts_every_outcome(self, engine, cfg):
-        batch = service.lookup(
-            engine, cfg, ["0721221619", "0700000000", "2026"], actor="t"
-        )
-        out = build_lookup_section(batch, None)
-        assert "查詢 3 筆" in out
-        assert "找到 1" in out
-        assert "查無 1" in out
-        assert "格式無效" in out
-
-    def test_unconfigured_database_is_stated(self):
-        out = build_lookup_section(None, "missing required environment variable: DB_HOST")
-        assert "資料庫未設定" in out
-        assert "DB_HOST" in out
-
-    def test_full_reply_marks_itself_read_only(self, engine, cfg):
-        batch = service.lookup(engine, cfg, ["0721221619"], actor="t")
-        out = build_reply(["0721221619"], batch, None)
-        assert "唯讀查詢，未修改任何資料" in out
-
-    def test_no_section_when_nothing_parsed(self):
-        out = build_reply([], None, None)
-        assert "沒有解析到任何 id" in out
-        assert "查詢" not in out
+def test_lookup_reports_the_stored_row(engine, cfg):
+    (res,) = service.lookup(engine, cfg, ["254721221622"], actor="t").results
+    assert res.status is Status.FOUND
+    assert res.raw == "254721221622"
+    assert res.user.phone_number == "254721221622"

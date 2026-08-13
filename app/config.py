@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import FrozenSet, Optional, Sequence
+from typing import Optional
 
 from sqlalchemy.engine import make_url
 
@@ -82,32 +82,14 @@ def _bool(name: str, default: bool) -> bool:
     raise ConfigError("{} must be a boolean, got {!r}".format(name, raw))
 
 
-def _int_set(name: str, required: bool = True) -> FrozenSet[int]:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        if required:
-            raise ConfigError(f"missing required environment variable: {name}")
-        return frozenset()
-    out = set()
-    for chunk in raw.replace(";", ",").split(","):
-        chunk = chunk.strip()
-        if not chunk:
-            continue
-        try:
-            out.add(int(chunk))
-        except ValueError as exc:
-            raise ConfigError(f"{name} contains a non-integer id: {chunk!r}") from exc
-    if not out and required:
-        raise ConfigError(f"{name} is empty; refusing to run an unrestricted bot")
-    return frozenset(out)
-
-
 @dataclass(frozen=True)
 class Config:
     # --- Telegram ---
     bot_token: str
-    allowed_user_ids: FrozenSet[int]
-    max_phones_per_cmd: int = 10
+    # There is no sender whitelist: the bot responds to anyone, in private
+    # chats and groups alike. This cap on a single message is therefore the
+    # only limit on how much one message can change.
+    max_phones_per_cmd: int = 100
 
     # --- Database ---
     # The full connection URL when DATABASE_URL is used. The discrete fields
@@ -138,15 +120,9 @@ class Config:
     exclusions_table: str = "user_self_exclusions"
     exclusions_user_column: str = "user_id"
 
-    # --- Phone normalisation ---
-    # Kenya: national significant number is 9 digits (7xxxxxxxx / 1xxxxxxxx).
-    country_code: str = "254"
-    nsn_length: int = 9
-    # Leading digits a real subscriber number can start with. Empty = accept any.
-    nsn_prefixes: Sequence[str] = ("1", "7")
-    # When the stored format is confirmed, set PHONE_DB_FORMAT to one of
-    # local / nsn / cc / plus to query exactly one variant instead of all four.
-    db_format: str = "auto"
+    # No phone-format settings: a phone_number is an opaque digit string,
+    # matched against the database verbatim. There is no country code to
+    # strip and no leading zero to remove.
 
     # --- Runtime ---
     heartbeat_path: str = "/tmp/unfreeze-bot.heartbeat"
@@ -157,13 +133,6 @@ class Config:
     def __post_init__(self) -> None:
         if self.max_phones_per_cmd < 1:
             raise ConfigError("MAX_PHONES_PER_CMD must be >= 1")
-        if self.db_format not in _DB_FORMATS:
-            raise ConfigError(
-                f"PHONE_DB_FORMAT must be one of {sorted(_DB_FORMATS)}, got {self.db_format!r}"
-            )
-
-
-_DB_FORMATS = {"auto", "local", "nsn", "cc", "plus"}
 
 
 def load_config(require_telegram: bool = True) -> Config:
@@ -173,6 +142,15 @@ def load_config(require_telegram: bool = True) -> Config:
     directly and needs no bot token or whitelist.
     """
     ssl_ca = os.environ.get("DB_SSL_CA", "").strip() or None
+    if ssl_ca and not os.path.isfile(ssl_ca):
+        # Checked here rather than left to the driver: PyMySQL only opens the
+        # file when it builds its first connection, so a wrong path surfaces
+        # as a FileNotFoundError in the middle of handling a request. A path
+        # valid on the host is a common way to get here — inside the container
+        # the bundle lives at /etc/ssl/certs/rds-global-bundle.pem.
+        raise ConfigError(
+            "DB_SSL_CA points at a file that does not exist: {}".format(ssl_ca)
+        )
 
     raw_url = os.environ.get("DATABASE_URL", "").strip()
     if raw_url:
@@ -189,8 +167,7 @@ def load_config(require_telegram: bool = True) -> Config:
 
     return Config(
         bot_token=_required("BOT_TOKEN") if require_telegram else os.environ.get("BOT_TOKEN", ""),
-        allowed_user_ids=_int_set("ALLOWED_USER_IDS", required=require_telegram),
-        max_phones_per_cmd=_int("MAX_PHONES_PER_CMD", 10),
+        max_phones_per_cmd=_int("MAX_PHONES_PER_CMD", 100),
         db_url=db_url,
         db_host=db_host,
         db_port=db_port,
@@ -205,12 +182,6 @@ def load_config(require_telegram: bool = True) -> Config:
         users_table=_optional("USERS_TABLE", "users"),
         exclusions_table=_optional("EXCLUSIONS_TABLE", "user_self_exclusions"),
         exclusions_user_column=_optional("EXCLUSIONS_USER_COLUMN", "user_id"),
-        country_code=_optional("PHONE_COUNTRY_CODE", "254"),
-        nsn_length=_int("PHONE_NSN_LENGTH", 9),
-        nsn_prefixes=tuple(
-            p.strip() for p in _optional("PHONE_NSN_PREFIXES", "1,7").split(",") if p.strip()
-        ),
-        db_format=_optional("PHONE_DB_FORMAT", "auto").lower(),
         heartbeat_path=_optional("HEARTBEAT_PATH", "/tmp/unfreeze-bot.heartbeat"),
         heartbeat_interval=_int("HEARTBEAT_INTERVAL", 15),
         heartbeat_max_age=_int("HEARTBEAT_MAX_AGE", 90),

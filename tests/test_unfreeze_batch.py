@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
-
 import pytest
 from sqlalchemy import event, text
 
@@ -110,7 +108,7 @@ def test_ambiguous_token_is_held_back_from_the_write_set(engine, cfg):
         conn.execute(
             text(
                 "INSERT INTO users (id, phone_number, unfreeze_at, balance, status)"
-                " VALUES (5, '254721221619', :ts, 1, 'active')"
+                " VALUES (5, '0721221619', :ts, 1, 'active')"
             ),
             {"ts": FROZEN_UNTIL},
         )
@@ -125,7 +123,7 @@ def test_ambiguous_token_is_held_back_from_the_write_set(engine, cfg):
 
 
 def test_invalid_tokens_never_reach_the_database(engine, cfg, sql_log):
-    batch = service.unfreeze(engine, cfg, ["garbage", "2026"], actor="t")
+    batch = service.unfreeze(engine, cfg, ["garbage", "not-a-number"], actor="t")
     assert [r.status for r in batch.results] == [Status.INVALID, Status.INVALID]
     assert sql_log == []
 
@@ -152,10 +150,3 @@ def test_batch_is_one_transaction_and_rolls_back_together(engine, cfg, monkeypat
     # The UPDATE that had already run inside the transaction is rolled back.
     assert _unfreeze_at(engine, cfg, 1) == FROZEN_UNTIL
 
-
-def test_pinned_format_still_batches_correctly(engine, cfg):
-    pinned = dataclasses.replace(cfg, db_format="local")
-    batch = service.unfreeze(engine, pinned, ["0721221619", "0721221622"], actor="t")
-    # User 4 is stored as 254…, so a local-pinned lookup misses it.
-    assert [r.status for r in batch.results] == [Status.UNFROZEN, Status.NOT_FOUND]
-    assert batch.not_found_phones == ["0721221622"]

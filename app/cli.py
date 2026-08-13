@@ -22,7 +22,7 @@ from app.config import ConfigError, load_config
 from app.db.engine import create_engine_from_config
 from app.dotenv import load_dotenv
 from app.logging_setup import setup_logging
-from app.parser import lookup_variants, normalize
+from app.parser import extract_ids
 from app.services import unfreeze as service
 
 
@@ -87,50 +87,55 @@ def main(argv=None) -> int:
     parser.add_argument("--log-level", default=None)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_check = sub.add_parser("check", help="read-only status lookup")
+    p_lookup = sub.add_parser("lookup", help="read-only: does a user exist for each number")
+    p_lookup.add_argument("phones", nargs="+")
+
+    p_check = sub.add_parser("check", help="read-only status lookup with detail")
     p_check.add_argument("phones", nargs="+")
 
     p_unfreeze = sub.add_parser("unfreeze", help="clear unfreeze_at + self-exclusions")
     p_unfreeze.add_argument("phones", nargs="+")
     p_unfreeze.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
 
-    p_norm = sub.add_parser("normalize", help="show how a number is parsed (no DB access)")
-    p_norm.add_argument("phones", nargs="+")
+    p_parse = sub.add_parser("parse", help="show which tokens a message yields (no DB access)")
+    p_parse.add_argument("text", nargs="+")
 
     sub.add_parser("probe", help="verify DB connectivity and grant boundaries")
 
     args = parser.parse_args(argv)
     load_dotenv()
 
+    if args.command == "parse":
+        # Needs no configuration at all: parsing touches nothing.
+        setup_logging(args.log_level or "INFO")
+        ids = extract_ids(" ".join(args.text))
+        print("{} token(s):".format(len(ids)))
+        for token in ids:
+            print("  {}".format(token))
+        return 0
+
     try:
         cfg = load_config(require_telegram=False)
     except ConfigError as exc:
-        if args.command == "normalize":
-            cfg = None
-        else:
-            print("configuration error: {}".format(exc), file=sys.stderr)
-            return 2
+        print("configuration error: {}".format(exc), file=sys.stderr)
+        return 2
 
-    setup_logging(args.log_level or (cfg.log_level if cfg else "INFO"))
-
-    if args.command == "normalize":
-        cc = cfg.country_code if cfg else "254"
-        length = cfg.nsn_length if cfg else 9
-        fmt = cfg.db_format if cfg else "auto"
-        prefixes = cfg.nsn_prefixes if cfg else ("1", "7")
-        for raw in args.phones:
-            nsn = normalize(raw, cc, length, prefixes)
-            if nsn is None:
-                print("{:>18}  -> INVALID".format(raw))
-            else:
-                print("{:>18}  -> {}  lookup: {}".format(
-                    raw, nsn, ", ".join(lookup_variants(nsn, cc, fmt))))
-        return 0
+    setup_logging(args.log_level or cfg.log_level)
 
     engine = create_engine_from_config(cfg)
     try:
         if args.command == "probe":
             return _probe(engine, cfg)
+
+        if args.command == "lookup":
+            batch = service.lookup(engine, cfg, args.phones, actor="cli")
+            for res in batch.results:
+                print("{:>18}  {:<12} {}".format(
+                    res.raw, res.status.value,
+                    "user_id={} db={}".format(res.user.id, res.user.phone_number)
+                    if res.user else (res.detail or ""),
+                ))
+            return 1 if batch.failed_count else 0
 
         if args.command == "check":
             batch = service.check(engine, cfg, args.phones, actor="cli")

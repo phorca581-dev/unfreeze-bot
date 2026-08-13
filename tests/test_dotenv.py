@@ -9,18 +9,18 @@ def test_loads_values(tmp_path, monkeypatch):
         "# a comment\n"
         "\n"
         "BOT_TOKEN=123456:AA-token\n"
-        "export ALLOWED_USER_IDS=111,222\n"
+        "export MAX_PHONES_PER_CMD=25\n"
         'DB_PASSWORD="quoted secret"\n'
         "DB_NAME='gta-kenya'\n"
     )
-    for key in ("BOT_TOKEN", "ALLOWED_USER_IDS", "DB_PASSWORD", "DB_NAME"):
+    for key in ("BOT_TOKEN", "MAX_PHONES_PER_CMD", "DB_PASSWORD", "DB_NAME"):
         monkeypatch.delenv(key, raising=False)
 
     assert load_dotenv(str(env)) == 4
     import os
 
     assert os.environ["BOT_TOKEN"] == "123456:AA-token"
-    assert os.environ["ALLOWED_USER_IDS"] == "111,222"
+    assert os.environ["MAX_PHONES_PER_CMD"] == "25"
     assert os.environ["DB_PASSWORD"] == "quoted secret"
     assert os.environ["DB_NAME"] == "gta-kenya"
 

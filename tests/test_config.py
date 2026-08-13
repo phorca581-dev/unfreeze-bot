@@ -6,7 +6,6 @@ from app.config import Config, ConfigError, load_config
 
 BASE_ENV = {
     "BOT_TOKEN": "123:abc",
-    "ALLOWED_USER_IDS": "111, 222;333",
     "DB_HOST": "db.example.com",
     "DB_USER": "unfreeze_bot",
     "DB_PASSWORD": "secret",
@@ -16,7 +15,7 @@ BASE_ENV = {
 
 def _env(monkeypatch, **overrides):
     for key in list(BASE_ENV) + [
-        "MAX_PHONES_PER_CMD", "PHONE_DB_FORMAT", "DB_SSL_CA", "DB_PORT",
+        "MAX_PHONES_PER_CMD", "DB_SSL_CA", "DB_PORT",
         "EXCLUSIONS_USER_COLUMN", "DATABASE_URL",
     ]:
         monkeypatch.delenv(key, raising=False)
@@ -25,12 +24,11 @@ def _env(monkeypatch, **overrides):
             monkeypatch.setenv(key, value)
 
 
-def test_load_config_parses_whitelist(monkeypatch):
+def test_load_config_reads_defaults(monkeypatch):
     _env(monkeypatch)
     cfg = load_config()
-    assert cfg.allowed_user_ids == frozenset({111, 222, 333})
     assert cfg.db_port == 3306
-    assert cfg.db_format == "auto"
+    assert cfg.max_phones_per_cmd == 100
 
 
 def test_missing_token_is_fatal(monkeypatch):
@@ -39,29 +37,22 @@ def test_missing_token_is_fatal(monkeypatch):
         load_config()
 
 
-def test_empty_whitelist_is_refused(monkeypatch):
-    """An unrestricted bot with UPDATE rights on production must not start."""
-    _env(monkeypatch, ALLOWED_USER_IDS="")
+def test_cli_mode_does_not_require_a_token(monkeypatch):
+    _env(monkeypatch, BOT_TOKEN=None)
+    assert load_config(require_telegram=False).bot_token == ""
+
+
+def test_batch_cap_is_configurable(monkeypatch):
+    """With no sender whitelist, this cap is the only limit on one message."""
+    _env(monkeypatch, MAX_PHONES_PER_CMD="3")
+    assert load_config().max_phones_per_cmd == 3
+
+
+def test_batch_cap_must_be_positive(monkeypatch):
+    _env(monkeypatch, MAX_PHONES_PER_CMD="0")
     with pytest.raises(ConfigError):
         load_config()
 
-
-def test_cli_mode_does_not_require_telegram_settings(monkeypatch):
-    _env(monkeypatch, BOT_TOKEN=None, ALLOWED_USER_IDS=None)
-    cfg = load_config(require_telegram=False)
-    assert cfg.allowed_user_ids == frozenset()
-
-
-def test_non_integer_user_id_is_rejected(monkeypatch):
-    _env(monkeypatch, ALLOWED_USER_IDS="111,@johnny")
-    with pytest.raises(ConfigError):
-        load_config()
-
-
-def test_unknown_phone_format_is_rejected(monkeypatch):
-    _env(monkeypatch, PHONE_DB_FORMAT="e164")
-    with pytest.raises(ConfigError):
-        load_config()
 
 
 class TestDatabaseUrl:
